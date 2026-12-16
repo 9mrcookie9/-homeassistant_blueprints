@@ -1,0 +1,48 @@
+save:
+  fields:
+    group:
+      required: true
+      selector:
+        text:
+    name:
+      required: true
+      selector:
+        text:
+    overwrite:
+      default: false
+      selector:
+        boolean:
+apply:
+  fields:
+    group:
+      required: true
+      selector:
+        text:
+    name:
+      required: true
+      selector:
+        text:
+rename:
+  fields:
+    group:
+      required: true
+      selector:
+        text:
+    name:
+      required: true
+      selector:
+        text:
+    new_name:
+      required: true
+      selector:
+        text:
+delete:
+  fields:
+    group:
+      required: true
+      selector:
+        text:
+    name:
+      required: true
+      selector:
+        text:

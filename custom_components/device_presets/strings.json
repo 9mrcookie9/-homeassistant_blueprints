@@ -1,0 +1,75 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Create a preset group",
+        "description": "Choose the adjustable numbers to save together. Optionally select a binary sensor that is on when the device is busy; saving and applying presets will require it to be off.",
+        "data": {
+          "name": "Group name",
+          "entities": "Numeric settings",
+          "guard": "Device busy sensor (optional)"
+        }
+      }
+    },
+    "error": {
+      "duplicate_name": "A group with this name already exists.",
+      "invalid_settings": "Enter a valid name and select at least one numeric setting."
+    }
+  },
+  "services": {
+    "save": {
+      "name": "Save preset",
+      "description": "Capture current numeric values.",
+      "fields": {
+        "group": {
+          "name": "Preset group name or entry ID"
+        },
+        "name": {
+          "name": "Preset name"
+        },
+        "overwrite": {
+          "name": "Overwrite existing preset"
+        }
+      }
+    },
+    "apply": {
+      "name": "Load preset",
+      "description": "Set saved numeric values without starting the device.",
+      "fields": {
+        "group": {
+          "name": "Preset group name or entry ID"
+        },
+        "name": {
+          "name": "Preset name"
+        }
+      }
+    },
+    "rename": {
+      "name": "Rename preset",
+      "description": "Change the name of a saved preset.",
+      "fields": {
+        "group": {
+          "name": "Preset group name or entry ID"
+        },
+        "name": {
+          "name": "Preset name"
+        },
+        "new_name": {
+          "name": "New preset name"
+        }
+      }
+    },
+    "delete": {
+      "name": "Delete preset",
+      "description": "Delete a saved preset.",
+      "fields": {
+        "group": {
+          "name": "Preset group name or entry ID"
+        },
+        "name": {
+          "name": "Preset name"
+        }
+      }
+    }
+  }
+}

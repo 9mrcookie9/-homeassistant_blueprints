@@ -1,0 +1,75 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Utwórz grupę programów",
+        "description": "Wybierz ustawienia liczbowe zapisywane razem. Opcjonalny czujnik zajętości musi być wyłączony, aby zapisywać i wczytywać programy.",
+        "data": {
+          "name": "Nazwa grupy",
+          "entities": "Ustawienia liczbowe",
+          "guard": "Czujnik zajętości urządzenia (opcjonalny)"
+        }
+      }
+    },
+    "error": {
+      "duplicate_name": "Grupa o tej nazwie już istnieje.",
+      "invalid_settings": "Wprowadź poprawną nazwę i wybierz co najmniej jedno ustawienie liczbowe."
+    }
+  },
+  "services": {
+    "save": {
+      "name": "Zapisz program",
+      "description": "Zapisz aktualne ustawienia liczbowe.",
+      "fields": {
+        "group": {
+          "name": "Nazwa lub ID grupy programów"
+        },
+        "name": {
+          "name": "Nazwa programu"
+        },
+        "overwrite": {
+          "name": "Nadpisz istniejący program"
+        }
+      }
+    },
+    "apply": {
+      "name": "Wczytaj program",
+      "description": "Wczytaj zapisane ustawienia bez uruchamiania urządzenia.",
+      "fields": {
+        "group": {
+          "name": "Nazwa lub ID grupy programów"
+        },
+        "name": {
+          "name": "Nazwa programu"
+        }
+      }
+    },
+    "rename": {
+      "name": "Zmień nazwę programu",
+      "description": "Zmień nazwę zapisanego programu.",
+      "fields": {
+        "group": {
+          "name": "Nazwa lub ID grupy programów"
+        },
+        "name": {
+          "name": "Nazwa programu"
+        },
+        "new_name": {
+          "name": "Nowa nazwa programu"
+        }
+      }
+    },
+    "delete": {
+      "name": "Usuń program",
+      "description": "Usuń zapisany program.",
+      "fields": {
+        "group": {
+          "name": "Nazwa lub ID grupy programów"
+        },
+        "name": {
+          "name": "Nazwa programu"
+        }
+      }
+    }
+  }
+}

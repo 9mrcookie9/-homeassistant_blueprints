@@ -1,0 +1,348 @@
+# Kompletny dashboard do edytora konfiguracji YAML w Home Assistant.
+# Wymaga aktualnej wersji Mushroom. Nie wymaga card-mod.
+# Pasek postępu korzysta z funkcji bar-gauge Home Assistant.
+# Identyfikatory encji odpowiadają poprzedniemu firmware rock-tumbler.
+title: Polerka jubilerska
+views:
+  - title: Polerka
+    path: polerka
+    icon: mdi:diamond-stone
+    type: sections
+    max_columns: 2
+    sections:
+      - type: grid
+        cards:
+          - type: custom:mushroom-title-card
+            title: Polerowanie biżuterii
+            grid_options:
+              columns: full
+
+          - type: custom:mushroom-template-card
+            entity: binary_sensor.rock_tumbler_program_active
+            primary: >-
+              {% if is_state('binary_sensor.rock_tumbler_motor_stopping', 'on') %}Hamowanie
+              {% elif is_state(entity, 'on') %}Program w toku
+              {% elif is_state(entity, 'off') %}Gotowa do pracy
+              {% else %}Brak połączenia{% endif %}
+            secondary: >-
+              {% set s = states('sensor.rock_tumbler_active_program') %}
+              {% if s == 'Idle' %}Brak aktywnego programu
+              {% elif s == 'Stopping' %}Płynne zatrzymywanie
+              {% elif s == 'Manual' %}Tryb ręczny
+              {% elif s.startswith('Jewelry - ') %}Biżuteria – {{ s[10:] }}
+              {% else %}Brak danych{% endif %}
+            icon: >-
+              {% if is_state('binary_sensor.rock_tumbler_motor_stopping', 'on') %}mdi:stop-circle-outline
+              {% elif is_state(entity, 'on') %}mdi:progress-clock
+              {% elif is_state(entity, 'off') %}mdi:check-circle-outline
+              {% else %}mdi:alert-circle-outline{% endif %}
+            color: >-
+              {% if is_state('binary_sensor.rock_tumbler_motor_stopping', 'on') %}amber
+              {% elif is_state(entity, 'on') %}green
+              {% elif is_state(entity, 'off') %}blue
+              {% else %}red{% endif %}
+            tap_action:
+              action: more-info
+            grid_options:
+              columns: full
+
+          - type: custom:mushroom-number-card
+            entity: number.rock_tumbler_motor_speed
+            name: Prędkość silnika
+            icon: mdi:speedometer
+            icon_color: blue
+            display_mode: slider
+            layout: horizontal
+            grid_options:
+              columns: full
+
+          - type: custom:mushroom-number-card
+            entity: number.rock_tumbler_jewelry_cycle_duration
+            name: Czas polerowania
+            icon: mdi:timer-outline
+            icon_color: teal
+            display_mode: buttons
+            layout: horizontal
+            tap_action:
+              action: more-info
+            grid_options:
+              columns: full
+
+          - type: custom:mushroom-number-card
+            entity: number.rock_tumbler_jewelry_reverse_interval
+            name: Zmieniaj kierunek co
+            icon: mdi:swap-horizontal
+            icon_color: amber
+            display_mode: buttons
+            layout: horizontal
+            tap_action:
+              action: more-info
+            grid_options:
+              columns: full
+
+          - type: custom:mushroom-template-card
+            entity: button.rock_tumbler_start_jewelry_cycle
+            primary: Rozpocznij
+            secondary: Poleruj biżuterię
+            icon: mdi:play-circle
+            color: green
+            vertical: true
+            tap_action:
+              action: perform-action
+              perform_action: button.press
+              target:
+                entity_id: button.rock_tumbler_start_jewelry_cycle
+              confirmation:
+                text: Rozpocząć program polerowania?
+            hold_action:
+              action: none
+            grid_options:
+              columns: 6
+
+          - type: custom:mushroom-template-card
+            entity: button.rock_tumbler_stop_motor
+            primary: Zatrzymaj
+            secondary: Płynne hamowanie
+            icon: mdi:stop-circle
+            color: red
+            vertical: true
+            tap_action:
+              action: perform-action
+              perform_action: button.press
+              target:
+                entity_id: button.rock_tumbler_stop_motor
+            hold_action:
+              action: none
+            grid_options:
+              columns: 6
+
+          - type: custom:mushroom-template-card
+            entity: button.rock_tumbler_stop_motor_immediately
+            primary: Stop natychmiast
+            secondary: Bez rampy hamowania
+            icon: mdi:stop-circle-outline
+            color: red
+            tap_action:
+              action: perform-action
+              perform_action: button.press
+              target:
+                entity_id: button.rock_tumbler_stop_motor_immediately
+            grid_options:
+              columns: full
+
+          - type: custom:device-presets-card
+            group: Polerka jubilerska
+            lang: pl
+            title: Zapisane programy
+            grid_options:
+              columns: full
+
+          - type: custom:mushroom-title-card
+            title: Sterowanie ręczne
+            grid_options:
+              columns: full
+
+          - type: custom:mushroom-number-card
+            entity: number.rock_tumbler_motor_duration
+            name: Czas testu
+            icon: mdi:timer-cog-outline
+            icon_color: blue
+            display_mode: slider
+            layout: horizontal
+            grid_options:
+              columns: full
+
+          - type: custom:mushroom-template-card
+            entity: button.rock_tumbler_rotate_clockwise
+            primary: W prawo
+            icon: mdi:rotate-right
+            color: blue
+            vertical: true
+            tap_action:
+              action: perform-action
+              perform_action: button.press
+              target:
+                entity_id: button.rock_tumbler_rotate_clockwise
+            grid_options:
+              columns: 6
+
+          - type: custom:mushroom-template-card
+            entity: button.rock_tumbler_rotate_counterclockwise
+            primary: W lewo
+            icon: mdi:rotate-left
+            color: blue
+            vertical: true
+            tap_action:
+              action: perform-action
+              perform_action: button.press
+              target:
+                entity_id: button.rock_tumbler_rotate_counterclockwise
+            grid_options:
+              columns: 6
+
+      - type: grid
+        cards:
+          - type: custom:mushroom-title-card
+            title: Postęp i stan pracy
+            grid_options:
+              columns: full
+
+          - type: custom:mushroom-template-card
+            entity: sensor.rock_tumbler_cycle_progress
+            primary: Postęp polerowania
+            secondary: >-
+              {% if has_value(entity) %}
+                {{ states(entity) | float(0) | round(0) | int }}%
+                {% if is_state('binary_sensor.rock_tumbler_program_active', 'on') %} · w toku
+                {% elif is_state('binary_sensor.rock_tumbler_program_active', 'off') %} · brak aktywnego cyklu
+                {% else %} · brak połączenia{% endif %}
+              {% else %}Brak danych{% endif %}
+            icon: mdi:progress-clock
+            color: teal
+            features:
+              - type: bar-gauge
+                min: 0
+                max: 100
+            features_position: bottom
+            tap_action:
+              action: more-info
+            grid_options:
+              columns: full
+
+          - type: custom:mushroom-template-card
+            entity: sensor.rock_tumbler_remaining_time
+            primary: Pozostało
+            secondary: >-
+              {% if has_value(entity) %}
+                {% set s = (states(entity) | float(0) * 60) | round(0) | int %}
+                {% if s >= 3600 %}{{ s // 3600 }} godz. {{ '%02d' | format((s % 3600) // 60) }} min
+                {% else %}{{ s // 60 }} min {{ '%02d' | format(s % 60) }} s{% endif %}
+              {% else %}Brak danych{% endif %}
+            icon: mdi:timer-sand
+            color: teal
+            tap_action:
+              action: more-info
+            grid_options:
+              columns: 6
+
+          - type: custom:mushroom-template-card
+            entity: sensor.rock_tumbler_elapsed_time
+            primary: Upłynęło
+            secondary: >-
+              {% if has_value(entity) %}
+                {% set s = (states(entity) | float(0) * 60) | round(0) | int %}
+                {% if s >= 3600 %}{{ s // 3600 }} godz. {{ '%02d' | format((s % 3600) // 60) }} min
+                {% else %}{{ s // 60 }} min {{ '%02d' | format(s % 60) }} s{% endif %}
+              {% else %}Brak danych{% endif %}
+            icon: mdi:clock-outline
+            color: blue
+            tap_action:
+              action: more-info
+            grid_options:
+              columns: 6
+
+          - type: custom:mushroom-template-card
+            entity: sensor.rock_tumbler_motor_direction
+            primary: Kierunek
+            secondary: >-
+              {% set s = states(entity) %}
+              {{ {'Clockwise': 'W prawo', 'Counterclockwise': 'W lewo',
+                  'Paused': 'Przerwa', 'Stopped': 'Zatrzymany'}.get(s, 'Brak danych') }}
+            icon: >-
+              {% if is_state(entity, 'Clockwise') %}mdi:rotate-right
+              {% elif is_state(entity, 'Counterclockwise') %}mdi:rotate-left
+              {% else %}mdi:pause-circle-outline{% endif %}
+            color: >-
+              {{ 'blue' if is_state(entity, 'Clockwise') else
+                 'amber' if is_state(entity, 'Counterclockwise') else 'grey' }}
+            tap_action:
+              action: more-info
+            grid_options:
+              columns: 6
+
+          - type: custom:mushroom-template-card
+            entity: sensor.rock_tumbler_next_direction_change
+            primary: Następna zmiana
+            secondary: >-
+              {% if has_value(entity) %}
+                {% set s = states(entity) | int(0) %}
+                {% if s > 0 %}{{ s // 60 }} min {{ '%02d' | format(s % 60) }} s
+                {% else %}Brak kolejnej zmiany{% endif %}
+              {% else %}Brak danych{% endif %}
+            icon: mdi:swap-horizontal
+            color: amber
+            tap_action:
+              action: more-info
+            grid_options:
+              columns: 6
+
+          - type: custom:mushroom-template-card
+            entity: sensor.rock_tumbler_motor_calculated_rpm
+            primary: Obroty zadane
+            secondary: >-
+              {% if has_value(entity) %}{{ (states(entity) | float(0) | round(1)) | string | replace('.', ',') }} obr./min
+              {% else %}Brak danych{% endif %}
+            icon: mdi:speedometer
+            color: blue
+            features:
+              - type: bar-gauge
+                min: 0
+                max: 250
+            features_position: bottom
+            tap_action:
+              action: more-info
+            grid_options:
+              columns: full
+
+          - type: custom:mushroom-template-card
+            entity: binary_sensor.rock_tumbler_automatic_reverse_active
+            primary: Zmiana kierunku
+            secondary: >-
+              {% if is_state(entity, 'on') %}Automatyczna
+              {% elif is_state(entity, 'off') %}Wyłączona
+              {% else %}Brak danych{% endif %}
+            icon: mdi:swap-horizontal
+            color: "{{ 'green' if is_state(entity, 'on') else 'grey' }}"
+            grid_options:
+              columns: 6
+
+          - type: custom:mushroom-template-card
+            entity: binary_sensor.rock_tumbler_motor_running
+            primary: Generator STEP
+            secondary: >-
+              {% if is_state(entity, 'on') %}Pracuje
+              {% elif is_state(entity, 'off') %}Zatrzymany
+              {% else %}Brak danych{% endif %}
+            icon: mdi:engine
+            color: "{{ 'green' if is_state(entity, 'on') else 'grey' }}"
+            grid_options:
+              columns: 6
+
+          - type: custom:mushroom-title-card
+            title: Diagnostyka
+            grid_options:
+              columns: full
+
+          - type: custom:mushroom-entity-card
+            entity: sensor.rock_tumbler_step_frequency
+            name: Częstotliwość STEP
+            icon: mdi:sine-wave
+            icon_color: blue
+            grid_options:
+              columns: 6
+
+          - type: custom:mushroom-entity-card
+            entity: sensor.rock_tumbler_wifi_signal
+            name: Sygnał Wi-Fi
+            icon: mdi:wifi
+            icon_color: blue
+            grid_options:
+              columns: 6
+
+          - type: custom:mushroom-entity-card
+            entity: sensor.rock_tumbler_ip_address
+            name: Adres IP
+            icon: mdi:ip-network-outline
+            icon_color: grey
+            grid_options:
+              columns: full
