@@ -1,0 +1,12 @@
+{
+  "domain": "device_presets",
+  "name": "Device Presets",
+  "codeowners": ["@9mrcookie9"],
+  "config_flow": true,
+  "dependencies": ["http", "websocket_api"],
+  "documentation": "https://github.com/9mrcookie9/-homeassistant_blueprints",
+  "integration_type": "service",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/9mrcookie9/-homeassistant_blueprints/issues",
+  "version": "0.1.0"
+}
