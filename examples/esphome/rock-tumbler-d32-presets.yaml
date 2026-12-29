@@ -1,0 +1,1633 @@
+# Polerka V2 | LOLIN D32 + ST7789 320x240 landscape LARGE + HA PRESETS + EC11 + DS18B20
+# Zachowano nazwy encji dotychczasowej wersji ESPHome. Hall: niepodłączony.
+# Pierwsze uruchomienie przez USB; najpierw bez VMOT i bez słoika.
+
+
+substitutions:
+  device_name: "rock-tumbler"
+  # Use actual HA entity IDs, including the guard, if Home Assistant renamed them.
+  preset_group: "Polerka jubilerska"
+  preset_speed_entity: "number.rock_tumbler_motor_speed"
+  preset_cycle_entity: "number.rock_tumbler_jewelry_cycle_duration"
+  preset_reverse_entity: "number.rock_tumbler_jewelry_reverse_interval"
+  preset_test_duration_entity: "number.rock_tumbler_motor_duration"
+  preset_amplitude_entity: "number.rock_tumbler_modulation_amplitude"
+  preset_period_entity: "number.rock_tumbler_modulation_period"
+  preset_guard_entity: "binary_sensor.rock_tumbler_program_active"
+
+  # NEMA 17: 1.8 degrees, 1/16 microstepping
+  steps_per_revolution: "3200"
+
+  # Motor parameters
+  max_rpm: "250"
+  start_rpm: "2.0"
+  acceleration_rpm_s: "20.0"
+  deceleration_rpm_s: "20.0"
+  soft_stop_duration_ms: "1500"
+
+  # LOLIN D32 (klasyczny ESP32, nie C3)
+  step_gpio: GPIO4
+  dir_gpio: GPIO16
+  enable_gpio: GPIO17
+  screen_timeout_ms: "60000"
+  # Zapasowy GPIO32: NIE podłączaj BLK bez sprawdzenia jego układu!
+  # Po weryfikacji podłącz logiczne BLK/układ tranzystorowy; odwróć w razie potrzeby.
+  backlight_inverted: "false"
+  temp_stop_c: "60.0"
+  temp_reset_c: "50.0"
+  
+  
+esphome:
+  name: rock-tumbler
+  friendly_name: rock-tumbler
+  min_version: 2025.10.0
+  includes:
+    # Copy the local helper; include its POD types before generated globals.
+    - "<rock_tumbler_presets.h>"
+    - rock_tumbler_presets.h
+  on_boot:
+    priority: -100
+    then:
+      - script.execute: wake_screen
+  on_shutdown:
+    priority: 700
+    then:
+      - lambda: |-
+          id(motor_step_pwm).turn_off();
+          id(motor_enable).turn_off();
+
+esp32:
+  board: lolin_d32
+  framework:
+    type: esp-idf
+
+logger:
+
+api:
+  reboot_timeout: 0s
+  encryption:
+    key: !secret rock_tumbler_api_key
+
+ota:
+  - platform: esphome
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: rock-tumbler Fallback Hotspot
+    password: !secret rock_tumbler_fallback_password
+
+  output_power: 8.5dB
+  power_save_mode: NONE
+  reboot_timeout: 0s
+captive_portal:
+
+# ==========================================
+# GLOBAL VARIABLES
+# ==========================================
+
+globals:
+  - id: current_rpm
+    type: float
+    restore_value: false
+    initial_value: '0.0'
+
+  # Continuous modulation phase, in cycles (0 <= phase < 1).
+  - id: modulation_phase
+    type: float
+    restore_value: false
+    initial_value: '0.0'
+
+  - id: modulation_last_ms
+    type: uint32_t
+    restore_value: false
+    initial_value: '0'
+
+  - id: cycle_active
+    type: bool
+    restore_value: false
+    initial_value: 'false'
+
+  - id: soft_stopping
+    type: bool
+    restore_value: false
+    initial_value: 'false'
+
+  - id: soft_stop_start_ms
+    type: uint32_t
+    restore_value: false
+    initial_value: '0'
+
+  - id: soft_stop_initial_rpm
+    type: float
+    restore_value: false
+    initial_value: '0.0'
+
+  - id: auto_reverse_enabled
+    type: bool
+    restore_value: false
+    initial_value: 'false'
+
+  - id: initial_direction
+    type: bool
+    restore_value: false
+    initial_value: 'true'
+
+  - id: cycle_start_ms
+    type: uint32_t
+    restore_value: false
+    initial_value: '0'
+
+  - id: cycle_reverse_interval_ms
+    type: uint32_t
+    restore_value: false
+    initial_value: '0'
+
+  - id: cycle_duration_ms
+    type: uint32_t
+    restore_value: false
+    initial_value: '0'
+
+  # UI state is not persisted; the motor never resumes after reboot.
+  - id: ui_row
+    type: int
+    restore_value: false
+    initial_value: '10'
+  - id: ui_edit
+    type: bool
+    restore_value: false
+    initial_value: 'false'
+  - id: ui_draft
+    type: float
+    restore_value: false
+    initial_value: '0.0'
+  - id: ui_last_ms
+    type: uint32_t
+    restore_value: false
+    initial_value: '0'
+  - id: ui_last_turn_ms
+    type: uint32_t
+    restore_value: false
+    initial_value: '0'
+  - id: screen_awake
+    type: bool
+    restore_value: false
+    initial_value: 'true'
+  - id: temperature_lock
+    type: bool
+    restore_value: false
+    initial_value: 'false'
+  - id: cycle_completed
+    type: bool
+    restore_value: false
+    initial_value: 'false'
+
+  # Local copy of the HA preset catalog. Only a changed snapshot is written to
+  # flash (ESPHome preferences flush interval applies); no network token stored.
+  - id: preset_cache
+    type: rock_tumbler_presets::Cache
+    restore_value: true
+  - id: preset_config
+    type: rock_tumbler_presets::Config
+    restore_value: false
+    initial_value: 'rock_tumbler_presets::Config{"${preset_group}", {"${preset_speed_entity}", "${preset_cycle_entity}", "${preset_reverse_entity}", "${preset_test_duration_entity}", "${preset_amplitude_entity}", "${preset_period_entity}"}, "${preset_guard_entity}", ${start_rpm}, ${max_rpm}}'
+  # 0 main menu; 1 catalog; 2 parameter review; 3 load result.
+  - id: preset_screen
+    type: int
+    restore_value: false
+    initial_value: '0'
+  - id: preset_index
+    type: int
+    restore_value: false
+    initial_value: '0'
+  - id: preset_detail_page
+    type: int
+    restore_value: false
+    initial_value: '0'
+  # 0 cached; 1 fetching; 2 fresh; 3 HA unavailable; 4 incompatible response.
+  - id: preset_status
+    type: int
+    restore_value: false
+    initial_value: '0'
+  - id: preset_ticket
+    type: int
+    restore_value: false
+    initial_value: '0'
+  - id: preset_requested_ms
+    type: uint32_t
+    restore_value: false
+    initial_value: '0'
+  - id: preset_loaded_ok
+    type: bool
+    restore_value: false
+    initial_value: 'false'
+
+# ==========================================
+# MOTOR DRIVER
+# ==========================================
+
+switch:
+  - platform: gpio
+    id: motor_enable
+    internal: true
+    pin:
+      number: ${enable_gpio}
+      inverted: true
+    restore_mode: ALWAYS_OFF
+
+  - platform: gpio
+    id: motor_direction
+    internal: true
+    pin:
+      number: ${dir_gpio}
+    restore_mode: ALWAYS_OFF
+
+  # GPIO32 remains disconnected until BLK is verified.
+  - platform: gpio
+    id: screen_backlight
+    internal: true
+    pin:
+      number: GPIO32
+      inverted: ${backlight_inverted}
+    restore_mode: ALWAYS_ON
+
+  # Experimental modulation never automatically enables itself after a reboot.
+  - platform: template
+    name: "Motor Speed Modulation"
+    id: motor_speed_modulation
+    icon: mdi:sine-wave
+    optimistic: true
+    restore_mode: ALWAYS_OFF
+
+# ==========================================
+# HARDWARE STEP GENERATOR
+# ==========================================
+
+output:
+  - platform: ledc
+    pin: ${step_gpio}
+    id: motor_step_pwm
+    frequency: 107 Hz
+
+# ==========================================
+# USER SETTINGS
+# ==========================================
+
+number:
+  - platform: template
+    name: "Motor Speed"
+    id: motor_speed
+    icon: mdi:speedometer
+    unit_of_measurement: "RPM"
+    min_value: 2
+    max_value: ${max_rpm}
+    step: 1
+    initial_value: 30
+    restore_value: true
+    optimistic: true
+    mode: slider
+
+  - platform: template
+    name: "Motor Duration"
+    id: motor_duration
+    icon: mdi:timer-outline
+    unit_of_measurement: "s"
+    min_value: 5
+    max_value: 600
+    step: 5
+    initial_value: 30
+    restore_value: true
+    optimistic: true
+    mode: slider
+
+  - platform: template
+    name: "Jewelry Cycle Duration"
+    id: jewelry_cycle_duration
+    icon: mdi:timer-outline
+    unit_of_measurement: "min"
+    min_value: 1
+    max_value: 240
+    step: 1
+    initial_value: 60
+    restore_value: true
+    optimistic: true
+    mode: box
+
+  - platform: template
+    name: "Jewelry Reverse Interval"
+    id: jewelry_reverse_interval
+    icon: mdi:swap-horizontal
+    unit_of_measurement: "min"
+    min_value: 1
+    max_value: 60
+    step: 1
+    initial_value: 4
+    restore_value: true
+    optimistic: true
+    mode: box
+
+  - platform: template
+    name: "Modulation Amplitude"
+    id: modulation_amplitude
+    icon: mdi:waveform
+    unit_of_measurement: "%"
+    min_value: 5
+    max_value: 30
+    step: 1
+    initial_value: 20
+    restore_value: true
+    optimistic: true
+    mode: slider
+
+  - platform: template
+    name: "Modulation Period"
+    id: modulation_period
+    icon: mdi:timer-sync-outline
+    unit_of_measurement: "s"
+    min_value: 5
+    max_value: 60
+    step: 1
+    initial_value: 20
+    restore_value: true
+    optimistic: true
+    mode: slider
+
+# ==========================================
+# MANUAL CONTROLS
+# ==========================================
+
+button:
+  - platform: template
+    name: "Rotate Clockwise"
+    icon: mdi:rotate-right
+    on_press:
+      - script.execute:
+          id: start_cycle
+          direction: true
+          auto_reverse: false
+          reverse_seconds: 0
+          duration_seconds: !lambda |-
+            return (int) id(motor_duration).state;
+
+  - platform: template
+    name: "Rotate Counterclockwise"
+    icon: mdi:rotate-left
+    on_press:
+      - script.execute:
+          id: start_cycle
+          direction: false
+          auto_reverse: false
+          reverse_seconds: 0
+          duration_seconds: !lambda |-
+            return (int) id(motor_duration).state;
+
+  - platform: template
+    name: "Stop Motor"
+    icon: mdi:stop
+    on_press:
+      - script.execute: request_soft_stop
+
+  - platform: template
+    name: "Stop Motor Immediately"
+    icon: mdi:stop-circle-outline
+    on_press:
+      - script.execute: stop_motor
+
+# ==========================================
+# JEWELRY PROGRAM
+# ==========================================
+
+  - platform: template
+    name: "Start Jewelry Cycle"
+    icon: mdi:diamond-stone
+    on_press:
+      - script.execute:
+          id: start_cycle
+          direction: true
+          auto_reverse: true
+          duration_seconds: !lambda |-
+            float minutes = id(jewelry_cycle_duration).state;
+            if (!std::isfinite(minutes) || minutes < 1.0f || minutes > 240.0f)
+              return 0;
+            return static_cast<int>(minutes) * 60;
+          reverse_seconds: !lambda |-
+            float minutes = id(jewelry_reverse_interval).state;
+            if (!std::isfinite(minutes) || minutes < 1.0f || minutes > 60.0f)
+              return 0;
+            return static_cast<int>(minutes) * 60;
+
+# ==========================================
+# MOTOR CONTROL SCRIPTS
+# ==========================================
+
+script:
+  # LOCAL UI — common motor/number/switch entities with Home Assistant.
+  - id: wake_screen
+    mode: restart
+    then:
+      - lambda: |-
+          id(ui_last_ms) = millis();
+          id(screen_awake) = true;
+          id(screen_backlight).turn_on();
+
+  - id: preset_refresh
+    mode: single
+    then:
+      - lambda: |-
+          if (id(preset_status) == 1) return;
+          id(preset_status) = 1;
+          id(preset_requested_ms) = millis();
+          id(preset_ticket) = id(preset_ticket) >= 1000000000 ? 1 : id(preset_ticket) + 1;
+          id(preset_fetch).execute(id(preset_ticket));
+
+  - id: preset_fetch
+    mode: restart
+    parameters:
+      ticket: int
+    then:
+      - if:
+          condition:
+            api.connected:
+          then:
+            - homeassistant.action:
+                action: device_presets.list
+                data:
+                  group: "${preset_group}"
+                  offset: "0"
+                  limit: "16"
+                capture_response: true
+                on_success:
+                  - lambda: |-
+                      using namespace rock_tumbler_presets;
+                      if (ticket != id(preset_ticket) || id(preset_status) != 1) return;
+                      const auto &cfg = id(preset_config);
+                      const JsonObjectConst result = response["response"].as<JsonObjectConst>();
+                      const JsonArrayConst entities = result["entities"].as<JsonArrayConst>();
+                      const JsonArrayConst programs = result["presets"].as<JsonArrayConst>();
+                      const JsonVariantConst guard = result["guard"];
+                      bool guard_present = false;
+                      for (JsonPairConst field : result)
+                        if (std::strcmp(field.key().c_str(), "guard") == 0) guard_present = true;
+                      const auto reject = [&]() {
+                        // An explicit incompatible catalog must not leave stale data usable.
+                        std::memset(&id(preset_cache), 0, sizeof(Cache));
+                        id(preset_index) = 0;
+                        id(preset_status) = 4;
+                        ESP_LOGW("presets", "Catalog incompatible with the local device configuration");
+                      };
+                      if (result.isNull() || entities.isNull() || programs.isNull() ||
+                          !result["offset"].is<int>() || result["offset"].as<int>() != 0 ||
+                          !result["total"].is<int>() ||
+                          (!guard.isNull() && (!guard.is<const char *>() ||
+                             !cfg.guard_supported(guard.as<const char *>()))) ||
+                          !guard_present) {
+                        reject(); return;
+                      }
+                      const int total = result["total"].as<int>();
+                      if (total < 0 || programs.size() != (size_t) std::min(total, kCapacity)) {
+                        reject(); return;
+                      }
+                      uint8_t mask = 0;
+                      for (JsonVariantConst entity : entities) {
+                        if (!entity.is<const char *>()) { reject(); return; }
+                        const int field = cfg.field(entity.as<const char *>());
+                        if (field < 0 || (mask & (1u << field))) { reject(); return; }
+                        mask |= 1u << field;
+                      }
+                      if ((mask & kRequired) != kRequired) { reject(); return; }
+                      // Staging is static, not a 4 KB object on the ESP32 task stack.
+                      static Cache staged;
+                      std::memset(&staged, 0, sizeof(staged));
+                      staged.signature = cfg.fingerprint();
+                      staged.count = programs.size();
+                      staged.mask = mask;
+                      staged.truncated = total > kCapacity;
+                      int index = 0;
+                      for (JsonVariantConst item : programs) {
+                        const JsonObjectConst program = item.as<JsonObjectConst>();
+                        const char *name = program["name"].as<const char *>();
+                        const JsonObjectConst values = program["values"].as<JsonObjectConst>();
+                        if (!name || !name[0] || std::strlen(name) >= sizeof(Preset::name) ||
+                            values.isNull() || values.size() != entities.size()) { reject(); return; }
+                        Preset &preset = staged.programs[index++];
+                        std::memcpy(preset.name, name, std::strlen(name) + 1);
+                        for (int i = 0; i < kFields; ++i) {
+                          if (!(mask & (1u << i))) continue;
+                          const JsonVariantConst value = values[cfg.entities[i]];
+                          if (value.is<bool>() || !(value.is<double>() || value.is<int>())) {
+                            reject(); return;
+                          }
+                          const float v = value.as<float>();
+                          if (!cfg.value_valid(i, v)) { reject(); return; }
+                          preset.values[i] = static_cast<uint16_t>(std::lround(v));
+                        }
+                      }
+                      if (!staged.valid(cfg)) { reject(); return; }
+                      id(preset_cache) = staged;
+                      id(preset_status) = 2;
+                      id(preset_index) = staged.count ? 1 : 0;
+                      ESP_LOGI("presets", "Downloaded %u presets from %d available", (unsigned) staged.count, total);
+                on_error:
+                  - lambda: |-
+                      if (ticket != id(preset_ticket) || id(preset_status) != 1) return;
+                      id(preset_status) = 3;
+                      const auto &c = id(preset_cache);
+                      id(preset_index) = c.valid(id(preset_config)) && c.count ? 1 : 0;
+                      ESP_LOGW("presets", "Home Assistant catalog unavailable: %s", error.c_str());
+          else:
+            - lambda: |-
+                if (ticket != id(preset_ticket) || id(preset_status) != 1) return;
+                id(preset_status) = 3;
+                const auto &c = id(preset_cache);
+                id(preset_index) = c.valid(id(preset_config)) && c.count ? 1 : 0;
+
+  - id: preset_apply_local
+    mode: single
+    then:
+      - lambda: |-
+          // Explicit confirmation from the local encoder only; never start the motor.
+          using namespace rock_tumbler_presets;
+          id(preset_loaded_ok) = false;
+          id(preset_screen) = 3;
+          const auto &c = id(preset_cache);
+          const auto &cfg = id(preset_config);
+          const int index = id(preset_index) - 1;
+          if (id(cycle_active) || id(soft_stopping) || id(motor_enable).state ||
+              id(temperature_lock) || id(preset_status) == 1 ||
+              !c.valid(cfg) || index < 0 || index >= c.count) return;
+          const auto &p = c.programs[index];
+          auto apply = [](auto *number, float value) {
+            auto call = number->make_call();
+            call.set_value(value);
+            call.perform();
+          };
+          // The whole saved value set was validated above; unknown entities never apply.
+          apply(id(motor_speed), p.values[0]);
+          apply(id(jewelry_cycle_duration), p.values[1]);
+          apply(id(jewelry_reverse_interval), p.values[2]);
+          if (c.mask & (1u << 3)) apply(id(motor_duration), p.values[3]);
+          if (c.mask & (1u << 4)) apply(id(modulation_amplitude), p.values[4]);
+          if (c.mask & (1u << 5)) apply(id(modulation_period), p.values[5]);
+          id(preset_loaded_ok) = true;
+          id(ui_row) = 0;
+          ESP_LOGI("presets", "Local preset loaded; awaiting separate Start command");
+
+  - id: ui_turn
+    mode: single
+    parameters:
+      delta: int
+    then:
+      - lambda: |-
+          if (!id(screen_awake)) {
+            id(wake_screen).execute();
+            return; // first turn only wakes the screen
+          }
+          id(wake_screen).execute();
+          const uint32_t now = millis();
+          const bool fast = now - id(ui_last_turn_ms) < 120;
+          id(ui_last_turn_ms) = now;
+
+          if (id(cycle_active)) {
+            if (id(soft_stopping)) return;
+            auto call = id(motor_speed).make_call();
+            call.set_value(std::clamp(id(motor_speed).state + delta,
+                                      (float) ${start_rpm}, (float) ${max_rpm}));
+            call.perform();
+            return;
+          }
+          if (id(preset_screen) == 1) {
+            if (id(preset_status) == 1) return;
+            const auto &c = id(preset_cache);
+            const int count = c.valid(id(preset_config)) ? c.count : 0;
+            const int n = count + 1; // Refresh + presets
+            id(preset_index) = (std::clamp(id(preset_index), 0, count) + delta + n) % n;
+            return;
+          }
+          if (id(preset_screen) == 2) {
+            if (id(preset_cache).mask & 0x38)
+              id(preset_detail_page) = 1 - id(preset_detail_page);
+            return;
+          }
+          if (id(preset_screen) == 3) return;
+          if (!id(ui_edit)) {
+            id(ui_row) = (id(ui_row) + delta + 11) % 11;
+            return;
+          }
+          float lo = 1, hi = 240, step = 1;
+          switch (id(ui_row)) {
+            case 1: lo = ${start_rpm}; hi = ${max_rpm}; step = fast ? 5 : 1; break;
+            case 2: lo = 1; hi = 240; step = fast ? 5 : 1; break;
+            case 3: lo = 1; hi = 60; break;
+            case 5: lo = 5; hi = 30; break;
+            case 6: lo = 5; hi = 60; break;
+            case 7: lo = 5; hi = 600; step = fast ? 30 : 5; break;
+            default: return;
+          }
+          id(ui_draft) = std::clamp(id(ui_draft) + delta * step, lo, hi);
+
+  - id: ui_select
+    mode: single
+    then:
+      - lambda: |-
+          if (!id(screen_awake)) {
+            id(wake_screen).execute();
+            return;
+          }
+          id(wake_screen).execute();
+          if (id(cycle_active)) return;
+          if (id(preset_screen) == 1) {
+            if (id(preset_status) == 1) return;
+            if (id(preset_index) == 0) {
+              id(preset_refresh).execute();
+            } else if (id(preset_cache).valid(id(preset_config)) &&
+                       id(preset_index) <= id(preset_cache).count) {
+              id(preset_detail_page) = 0;
+              id(preset_screen) = 2;
+            }
+            return;
+          }
+          if (id(preset_screen) == 2) {
+            id(preset_apply_local).execute();
+            return;
+          }
+          if (id(preset_screen) == 3) {
+            id(preset_screen) = 0;
+            id(ui_row) = id(preset_loaded_ok) ? 0 : 10;
+            return; // a separate click on Start is always required
+          }
+          if (id(ui_edit)) {
+            // number calls preserve HA sync AND restore_value.
+            auto apply = [](auto *number, float value) {
+              auto call = number->make_call();
+              call.set_value(value);
+              call.perform();
+            };
+            switch (id(ui_row)) {
+              case 1: apply(id(motor_speed), id(ui_draft)); break;
+              case 2: apply(id(jewelry_cycle_duration), id(ui_draft)); break;
+              case 3: apply(id(jewelry_reverse_interval), id(ui_draft)); break;
+              case 5: apply(id(modulation_amplitude), id(ui_draft)); break;
+              case 6: apply(id(modulation_period), id(ui_draft)); break;
+              case 7: apply(id(motor_duration), id(ui_draft)); break;
+              default: break;
+            }
+            id(ui_edit) = false;
+            return;
+          }
+          switch (id(ui_row)) {
+            case 10:
+              id(preset_loaded_ok) = false;
+              id(preset_screen) = 1;
+              id(preset_index) = 0;
+              id(preset_detail_page) = 0;
+              id(preset_refresh).execute();
+              return;
+            case 0:
+              id(start_cycle).execute(true, true,
+                (int) id(jewelry_cycle_duration).state * 60,
+                (int) id(jewelry_reverse_interval).state * 60);
+              return;
+            case 4:
+              if (id(motor_speed_modulation).state)
+                id(motor_speed_modulation).turn_off();
+              else
+                id(motor_speed_modulation).turn_on();
+              return;
+            case 8:
+            case 9:
+              id(start_cycle).execute(id(ui_row) == 8, false,
+                                      (int) id(motor_duration).state, 0);
+              return;
+            case 1: id(ui_draft) = id(motor_speed).state; break;
+            case 2: id(ui_draft) = id(jewelry_cycle_duration).state; break;
+            case 3: id(ui_draft) = id(jewelry_reverse_interval).state; break;
+            case 5: id(ui_draft) = id(modulation_amplitude).state; break;
+            case 6: id(ui_draft) = id(modulation_period).state; break;
+            case 7: id(ui_draft) = id(motor_duration).state; break;
+            default: return;
+          }
+          id(ui_edit) = true;
+
+  - id: ui_back
+    mode: single
+    then:
+      - lambda: |-
+          // KEY0 always stops a running motor, even if the display is asleep.
+          const bool was_awake = id(screen_awake);
+          id(wake_screen).execute();
+          if (id(cycle_active)) {
+            id(request_soft_stop).execute();
+            return;
+          }
+          if (!was_awake) return;
+          if (id(preset_screen) == 2) { id(preset_screen) = 1; return; }
+          if (id(preset_screen) != 0) {
+            id(preset_screen) = 0;
+            id(ui_row) = id(preset_loaded_ok) ? 0 : 10;
+            return;
+          }
+          if (id(ui_edit))
+            id(ui_edit) = false;
+          else
+            id(ui_row) = 10;
+
+  - id: start_cycle
+    mode: single
+
+    parameters:
+      direction: bool
+      auto_reverse: bool
+      duration_seconds: int
+      reverse_seconds: int
+
+    then:
+      - lambda: |-
+          // Do not interrupt an active program.
+          if (id(cycle_active)) {
+            ESP_LOGW("motor", "Program already running");
+            return;
+          }
+
+          if (id(local_key0).state) {
+            ESP_LOGW("motor", "STOP button is pressed");
+            return;
+          }
+          if (id(temperature_lock)) {
+            ESP_LOGW("motor", "Temperature lock active");
+            id(wake_screen).execute();
+            return;
+          }
+
+          if (duration_seconds <= 0 || duration_seconds > 14400 ||
+              (auto_reverse && (reverse_seconds <= 0 || reverse_seconds > 3600))) {
+            ESP_LOGW("motor", "Invalid cycle settings");
+            return;
+          }
+
+          if (!std::isfinite(id(motor_speed).state) ||
+              id(motor_speed).state < ${start_rpm} ||
+              id(motor_speed).state > ${max_rpm}) {
+            ESP_LOGW("motor", "Invalid motor speed");
+            return;
+          }
+
+          id(motor_step_pwm).turn_off();
+          id(motor_enable).turn_off();
+
+          id(current_rpm) = 0.0f;
+          id(soft_stopping) = false;
+          id(soft_stop_initial_rpm) = 0.0f;
+
+          id(auto_reverse_enabled) = auto_reverse;
+          id(initial_direction) = direction;
+
+          if (direction)
+            id(motor_direction).turn_on();
+          else
+            id(motor_direction).turn_off();
+
+          id(cycle_duration_ms) =
+              (uint32_t) duration_seconds * 1000UL;
+
+          // Freeze timing settings for this cycle.
+          // Speed remains adjustable while running.
+          id(cycle_reverse_interval_ms) =
+              auto_reverse ? (uint32_t) reverse_seconds * 1000UL : 0UL;
+
+          id(cycle_completed) = false;
+          id(ui_edit) = false;
+          id(preset_screen) = 0;
+          id(wake_screen).execute();
+          id(cycle_start_ms) = millis();
+          id(modulation_phase) = 0.0f;
+          id(modulation_last_ms) = id(cycle_start_ms);
+
+          id(motor_enable).turn_on();
+          id(cycle_active) = true;
+
+          ESP_LOGI("motor",
+                   "Started: %d seconds, auto reverse: %s",
+                   duration_seconds,
+                   auto_reverse ? "ON" : "OFF");
+
+  # Manual soft stop: snapshot speed once, cancel automatic reversals,
+  # and let the control loop ramp STEP frequency down using elapsed time.
+  - id: request_soft_stop
+    mode: single
+
+    then:
+      - lambda: |-
+          if (!id(cycle_active) || id(soft_stopping))
+            return;
+
+          id(soft_stop_initial_rpm) = id(current_rpm);
+          id(soft_stop_start_ms) = millis();
+          id(soft_stopping) = true;
+          id(auto_reverse_enabled) = false;
+
+          ESP_LOGI("motor", "Soft stop requested");
+
+  # Immediate software stop / final cleanup.
+  - id: stop_motor
+    mode: restart
+
+    then:
+      - lambda: |-
+          id(cycle_active) = false;
+          id(soft_stopping) = false;
+          id(motor_step_pwm).turn_off();
+          id(motor_enable).turn_off();
+
+          id(current_rpm) = 0.0f;
+          id(auto_reverse_enabled) = false;
+          id(cycle_start_ms) = 0;
+          id(modulation_phase) = 0.0f;
+          id(modulation_last_ms) = 0;
+          id(cycle_duration_ms) = 0;
+          id(cycle_reverse_interval_ms) = 0;
+          id(soft_stop_start_ms) = 0;
+          id(soft_stop_initial_rpm) = 0.0f;
+
+          ESP_LOGI("motor", "Motor stopped");
+
+# ==========================================
+# MOTOR CONTROL LOOP
+# ==========================================
+
+interval:
+  - interval: 250ms
+    then:
+      - lambda: |-
+          if (id(preset_status) == 1 && millis() - id(preset_requested_ms) >= 8000UL) {
+            id(preset_status) = 3;
+            const auto &c = id(preset_cache);
+            id(preset_index) = c.valid(id(preset_config)) && c.count ? 1 : 0;
+          }
+          if (!id(screen_awake)) return;
+          if (millis() - id(ui_last_ms) >= ${screen_timeout_ms}UL) {
+            id(screen_awake) = false;
+            id(ui_edit) = false;
+            id(preset_screen) = 0;
+            id(screen_backlight).turn_off();
+            id(tft_display).update(); // clear TFT if BLK is not connected
+            return;
+          }
+          id(tft_display).update();
+
+  - interval: 100ms
+
+    then:
+      - lambda: |-
+          if (!id(cycle_active))
+            return;
+
+          const uint32_t now = millis();
+
+          const uint32_t elapsed =
+              now - id(cycle_start_ms);
+
+          // Stop when program duration expires.
+          if (elapsed >= id(cycle_duration_ms) && !id(soft_stopping)) {
+            id(cycle_completed) = true;
+            id(stop_motor).execute();
+            id(wake_screen).execute();
+            return;
+          }
+
+          // A manual stop takes priority over speed adjustments and reversal.
+          // Keep the existing direction and use a time-based linear ramp.
+          if (id(soft_stopping)) {
+            const uint32_t braking_elapsed =
+                now - id(soft_stop_start_ms);
+            const uint32_t braking_duration = ${soft_stop_duration_ms};
+
+            if (braking_elapsed >= braking_duration ||
+                id(soft_stop_initial_rpm) <= ${start_rpm}) {
+              id(stop_motor).execute();
+              return;
+            }
+
+            const float fraction =
+                1.0f - (float) braking_elapsed / braking_duration;
+            const float next = id(soft_stop_initial_rpm) * fraction;
+
+            // Do not generate pulses below the supported minimum RPM.
+            if (next < ${start_rpm}) {
+              id(stop_motor).execute();
+              return;
+            }
+
+            if (next < id(current_rpm)) {
+              id(current_rpm) = next;
+              id(motor_step_pwm).update_frequency(
+                  next * ${steps_per_revolution} / 60.0f);
+            }
+
+            return;
+          }
+
+          uint32_t remaining =
+              id(cycle_duration_ms) - elapsed;
+
+          const uint32_t reverse_interval =
+              id(cycle_reverse_interval_ms);
+
+          bool desired_direction =
+              id(initial_direction);
+
+          uint32_t until_boundary = remaining;
+
+          // Calculate direction and time to next reversal.
+          if (id(auto_reverse_enabled) && reverse_interval > 0) {
+            uint32_t segment =
+                elapsed / reverse_interval;
+
+            if ((segment % 2) != 0)
+              desired_direction = !desired_direction;
+
+            uint32_t until_reverse =
+                reverse_interval -
+                (elapsed % reverse_interval);
+
+            if (until_reverse < until_boundary)
+              until_boundary = until_reverse;
+          }
+
+          float target = id(motor_speed).state;
+
+          if (!std::isfinite(target))
+            target = 0.0f;
+
+          if (target > ${max_rpm})
+            target = ${max_rpm};
+
+          // Modulate the desired RPM, not the STEP duty cycle.
+          // Maintain phase continuity when the period is changed live.
+          const uint32_t modulation_dt = now - id(modulation_last_ms);
+          id(modulation_last_ms) = now;
+
+          const float amplitude_percent = id(modulation_amplitude).state;
+          const float period_seconds = id(modulation_period).state;
+
+          if (id(motor_speed_modulation).state &&
+              target >= ${start_rpm} &&
+              std::isfinite(amplitude_percent) &&
+              amplitude_percent >= 5.0f && amplitude_percent <= 30.0f &&
+              std::isfinite(period_seconds) &&
+              period_seconds >= 5.0f && period_seconds <= 60.0f) {
+            // Keep the modulation symmetric and within the supported RPM range.
+            // At either speed limit the amplitude is automatically reduced to zero.
+            float amplitude_rpm = target * amplitude_percent / 100.0f;
+            const float lower_headroom = target - ${start_rpm};
+            const float upper_headroom = ${max_rpm} - target;
+            if (amplitude_rpm > lower_headroom)
+              amplitude_rpm = lower_headroom;
+            if (amplitude_rpm > upper_headroom)
+              amplitude_rpm = upper_headroom;
+
+            id(modulation_phase) = std::fmod(
+                id(modulation_phase) +
+                modulation_dt / (period_seconds * 1000.0f),
+                1.0f);
+
+            target += amplitude_rpm * std::sin(
+                6.28318530718f * id(modulation_phase));
+
+            // Protect against floating-point rounding at the bounds.
+            if (target > ${max_rpm})
+              target = ${max_rpm};
+            if (target < ${start_rpm})
+              target = ${start_rpm};
+          } else {
+            // Invalid settings or disabled modulation: use the base speed.
+            id(modulation_phase) = 0.0f;
+          }
+
+          // Existing braking, direction interlock and slew-rate limits below
+          // always override the modulated target.
+          float current = id(current_rpm);
+
+          const float dt = std::clamp(modulation_dt / 1000.0f, 0.0f, 0.2f);
+          const float acceleration = ${acceleration_rpm_s} * dt;
+          const float deceleration = ${deceleration_rpm_s} * dt;
+
+          // Reduce speed before reversing or finishing.
+          // Reserve 300 ms for a short stationary period.
+          float seconds_to_boundary =
+              until_boundary / 1000.0f - 0.3f;
+
+          if (seconds_to_boundary < 0.0f)
+            seconds_to_boundary = 0.0f;
+
+          float braking_limit =
+              seconds_to_boundary *
+              ${deceleration_rpm_s};
+
+          if (target > braking_limit)
+            target = braking_limit;
+
+          if (target < ${start_rpm})
+            target = 0.0f;
+
+          // Direction may only change at zero speed.
+          if (desired_direction !=
+              id(motor_direction).state) {
+
+            target = 0.0f;
+
+            if (current <= 0.0f) {
+              id(motor_step_pwm).turn_off();
+
+              if (desired_direction)
+                id(motor_direction).turn_on();
+              else
+                id(motor_direction).turn_off();
+
+              ESP_LOGI("motor",
+                       "Direction changed");
+
+              // Wait until the next control cycle
+              // before generating STEP pulses.
+              return;
+            }
+          }
+
+          float next = current;
+
+          // Smooth acceleration.
+          if (current < target) {
+            if (current <= 0.0f)
+              next = ${start_rpm};
+            else
+              next = current + acceleration;
+
+            if (next > target)
+              next = target;
+          }
+
+          // Smooth deceleration.
+          else if (current > target) {
+            next = current - deceleration;
+
+            if (next < target)
+              next = target;
+          }
+
+          // Stop generating pulses below minimum speed.
+          if (next < ${start_rpm})
+            next = 0.0f;
+
+          if (next == current)
+            return;
+
+          id(current_rpm) = next;
+
+          if (next <= 0.0f) {
+            id(motor_step_pwm).turn_off();
+            return;
+          }
+
+          // Hardware PWM frequency.
+          float frequency =
+              next * ${steps_per_revolution} / 60.0f;
+
+          id(motor_step_pwm).update_frequency(frequency);
+
+          if (current <= 0.0f)
+            id(motor_step_pwm).set_level(0.5f);
+
+# ==========================================
+# DIAGNOSTICS
+# ==========================================
+
+sensor:
+  - platform: dallas_temp
+    id: electronics_temp
+    name: "Electronics Temperature"
+    update_interval: 5s
+    resolution: 10
+    on_value:
+      then:
+        - lambda: |-
+            if (!std::isfinite(x)) return;
+            if (x >= ${temp_stop_c}) {
+              if (!id(temperature_lock)) {
+                ESP_LOGW("motor", "Electronics temperature limit: %.1f C", x);
+                id(temperature_lock) = true;
+                id(request_soft_stop).execute();
+                id(wake_screen).execute();
+              }
+            } else if (x <= ${temp_reset_c}) {
+              id(temperature_lock) = false;
+            }
+
+  - platform: rotary_encoder
+    id: local_encoder
+    internal: true
+    pin_a:
+      number: GPIO33
+      mode:
+        input: true
+        pullup: true
+    pin_b:
+      number: GPIO19
+      mode:
+        input: true
+        pullup: true
+    resolution: 1
+    on_clockwise:
+      - script.execute:
+          id: ui_turn
+          delta: 1
+    on_anticlockwise:
+      - script.execute:
+          id: ui_turn
+          delta: -1
+
+  - platform: template
+    name: "Motor Calculated RPM"
+    id: motor_calculated_rpm
+    icon: mdi:speedometer
+    unit_of_measurement: "RPM"
+    accuracy_decimals: 1
+    update_interval: 1s
+    lambda: |-
+      return id(current_rpm);
+
+  - platform: template
+    name: "STEP Frequency"
+    icon: mdi:sine-wave
+    unit_of_measurement: "Hz"
+    accuracy_decimals: 0
+    update_interval: 1s
+    lambda: |-
+      return id(current_rpm) *
+             ${steps_per_revolution} / 60.0f;
+
+  - platform: template
+    name: "Remaining Time"
+    icon: mdi:timer-sand
+    unit_of_measurement: "min"
+    accuracy_decimals: 1
+    update_interval: 1s
+    lambda: |-
+      if (!id(cycle_active))
+        return 0.0f;
+
+      uint32_t elapsed =
+          millis() - id(cycle_start_ms);
+
+      if (elapsed >= id(cycle_duration_ms))
+        return 0.0f;
+
+      return (id(cycle_duration_ms) - elapsed)
+             / 60000.0f;
+
+  - platform: template
+    name: "Elapsed Time"
+    icon: mdi:timer-outline
+    unit_of_measurement: "min"
+    accuracy_decimals: 1
+    update_interval: 1s
+    lambda: |-
+      if (!id(cycle_active))
+        return 0.0f;
+
+      uint32_t elapsed = millis() - id(cycle_start_ms);
+      if (elapsed > id(cycle_duration_ms))
+        elapsed = id(cycle_duration_ms);
+      return elapsed / 60000.0f;
+
+  - platform: template
+    name: "Cycle Progress"
+    icon: mdi:progress-clock
+    unit_of_measurement: "%"
+    accuracy_decimals: 0
+    update_interval: 1s
+    lambda: |-
+      if (!id(cycle_active) || id(cycle_duration_ms) == 0)
+        return id(cycle_completed) ? 100.0f : 0.0f;
+      uint32_t elapsed = millis() - id(cycle_start_ms);
+      if (elapsed >= id(cycle_duration_ms))
+        return 100.0f;
+      return 100.0f * elapsed / id(cycle_duration_ms);
+
+  - platform: template
+    name: "Next Direction Change"
+    icon: mdi:rotate-3d-variant
+    unit_of_measurement: "s"
+    accuracy_decimals: 0
+    update_interval: 1s
+    lambda: |-
+      if (!id(cycle_active) ||
+          !id(auto_reverse_enabled) ||
+          id(cycle_reverse_interval_ms) == 0)
+        return 0.0f;
+
+      uint32_t elapsed =
+          millis() - id(cycle_start_ms);
+
+      if (elapsed >= id(cycle_duration_ms))
+        return 0.0f;
+
+      uint32_t next_reverse =
+          id(cycle_reverse_interval_ms) -
+          (elapsed % id(cycle_reverse_interval_ms));
+
+      uint32_t remaining =
+          id(cycle_duration_ms) - elapsed;
+
+      if (next_reverse >= remaining)
+        return 0.0f;
+
+      return next_reverse / 1000.0f;
+
+  - platform: wifi_signal
+    name: "WiFi Signal"
+    update_interval: 60s
+    entity_category: diagnostic
+
+# ==========================================
+# MOTOR STATUS
+# ==========================================
+
+binary_sensor:
+  - platform: gpio
+    id: local_encoder_push
+    internal: true
+    pin:
+      number: GPIO21
+      inverted: true
+      mode:
+        input: true
+        pullup: true
+    filters:
+      - delayed_on_off: 25ms
+    on_press:
+      - script.execute: ui_select
+
+  - platform: gpio
+    id: local_key0
+    internal: true
+    pin:
+      number: GPIO22
+      inverted: true
+      mode:
+        input: true
+        pullup: true
+    filters:
+      - delayed_on_off: 25ms
+    on_press:
+      - script.execute: ui_back
+      - delay: 800ms
+      - if:
+          condition:
+            lambda: 'return id(local_key0).state && id(cycle_active) && id(soft_stopping);'
+          then:
+            - script.execute: stop_motor
+
+  - platform: template
+    name: "Temperature Lock"
+    icon: mdi:thermometer-alert
+    device_class: problem
+    lambda: 'return id(temperature_lock);'
+
+  - platform: template
+    name: "Motor Running"
+    icon: mdi:engine
+    lambda: |-
+      return id(cycle_active) &&
+             id(current_rpm) > 0.0f;
+
+  - platform: template
+    name: "Motor Stopping"
+    icon: mdi:car-brake-alert
+    lambda: |-
+      return id(cycle_active) && id(soft_stopping);
+
+  - platform: template
+    name: "Program Active"
+    icon: mdi:play-circle
+    lambda: |-
+      return id(cycle_active);
+
+  - platform: template
+    name: "Automatic Reverse Active"
+    icon: mdi:swap-horizontal
+    lambda: |-
+      return id(cycle_active) &&
+             id(auto_reverse_enabled);
+
+text_sensor:
+  - platform: template
+    name: "Motor Direction"
+    icon: mdi:rotate-right
+    update_interval: 1s
+    lambda: |-
+      if (!id(cycle_active))
+        return {"Stopped"};
+
+      if (id(current_rpm) <= 0.0f)
+        return {"Paused"};
+
+      if (id(motor_direction).state)
+        return {"Clockwise"};
+
+      return {"Counterclockwise"};
+
+  - platform: template
+    name: "Active Program"
+    icon: mdi:playlist-play
+    update_interval: 1s
+    lambda: |-
+      if (!id(cycle_active))
+        return {"Idle"};
+
+      if (id(soft_stopping))
+        return {"Stopping"};
+
+      if (!id(auto_reverse_enabled))
+        return {"Manual"};
+
+      unsigned int minutes =
+          id(cycle_duration_ms) / 60000UL;
+
+      char buffer[40];
+
+      snprintf(buffer, sizeof(buffer),
+               "Jewelry - %u min", minutes);
+
+      return {buffer};
+
+  - platform: wifi_info
+    ip_address:
+      name: "IP Address"
+      entity_category: diagnostic
+
+# ==========================================
+# TFT ST7789, native 240 x 320; landscape 320 x 240. No PSRAM required.
+# ==========================================
+spi:
+  clk_pin: GPIO18
+  mosi_pin: GPIO23
+
+one_wire:
+  - platform: gpio
+    pin: GPIO13  # external 4.7k to 3.3V; single DS18B20, powered mode
+
+font:
+  - file: "gfonts://Roboto"
+    id: font_small
+    size: 19
+    glyphsets: [GF_Latin_Kernel]
+    glyphs: ["ąćęłńóśźżĄĆĘŁŃÓŚŹŻ°"]
+  - file: "gfonts://Roboto"
+    id: font_menu
+    size: 24
+    glyphsets: [GF_Latin_Kernel]
+    glyphs: ["ąćęłńóśźżĄĆĘŁŃÓŚŹŻ°"]
+  - file: "gfonts://Roboto"
+    id: font_large
+    size: 44
+    glyphsets: [GF_Latin_Kernel]
+    glyphs: ["ąćęłńóśźżĄĆĘŁŃÓŚŹŻ°"]
+
+display:
+  - platform: mipi_spi
+    model: ST7789V
+    id: tft_display
+    dc_pin: GPIO26
+    cs_pin: GPIO27
+    reset_pin: GPIO25
+    dimensions:
+      width: 240
+      height: 320
+    rotation: 90  # change to 270 if the physical screen is upside down
+    color_order: rgb
+    invert_colors: true
+    color_depth: 16
+    buffer_size: 12.5%
+    data_rate: 20MHz
+    update_interval: never
+    lambda: |-
+      const Color bg(15, 24, 34), panel(25, 39, 52), selected_panel(40, 62, 75);
+      const Color white(240, 246, 250), muted(180, 198, 210);
+      const Color teal(57, 213, 184), blue(82, 171, 255);
+      const Color amber(255, 190, 84), red(255, 99, 99);
+      it.fill(id(screen_awake) ? bg : Color(0, 0, 0));
+      if (!id(screen_awake)) return;
+
+      // Landscape 320 x 240; larger typography for a 2.4-inch panel.
+      it.print(8, 4, id(font_menu), white,
+               !id(cycle_active) && id(preset_screen) != 0 ? "PROGRAMY" : "POLERKA");
+      it.filled_rectangle(8, 32, 304, 1, panel);
+      const float temp = id(electronics_temp).state;
+      if (std::isfinite(temp))
+        it.printf(312, 7, id(font_small), id(temperature_lock) ? red : muted,
+                  TextAlign::TOP_RIGHT, "%.1f°C", temp);
+      else
+        it.print(312, 7, id(font_small), muted, TextAlign::TOP_RIGHT, "--°C");
+
+      // The program browser uses the same large landscape typography.
+      if (!id(cycle_active) && id(preset_screen) != 0) {
+        using namespace rock_tumbler_presets;
+        const auto &c = id(preset_cache);
+        const bool valid = c.valid(id(preset_config));
+        const int count = valid ? c.count : 0;
+        // Truncate at rendered pixel width, never in the middle of a UTF-8 code point.
+        auto fit = [&](const char *name, int max_width) {
+          std::string text(name);
+          int x, y, w, h;
+          it.get_text_bounds(0, 0, text.c_str(), id(font_menu), TextAlign::TOP_LEFT, &x, &y, &w, &h);
+          if (w <= max_width) return text;
+          while (!text.empty()) {
+            pop_utf8(text);
+            std::string trimmed = text + "...";
+            it.get_text_bounds(0, 0, trimmed.c_str(), id(font_menu), TextAlign::TOP_LEFT, &x, &y, &w, &h);
+            if (w <= max_width) return trimmed;
+          }
+          return std::string("...");
+        };
+
+        if (id(preset_screen) == 1) {
+          if (id(preset_status) == 1) {
+            it.print(160, 90, id(font_menu), teal, TextAlign::TOP_CENTER, "Pobieranie z HA...");
+            it.print(160, 130, id(font_small), muted, TextAlign::TOP_CENTER, "Proszę czekać");
+          } else {
+            const char *status = id(preset_status) == 4 ? "Sprawdź encje grupy" :
+                (!valid ? "Brak dostępu do HA" :
+                (id(preset_status) == 2 ? (c.truncated ? "HA: pierwsze 16" : "Z Home Assistant") :
+                (c.truncated ? "Pamięć: pierwsze 16" : "Z pamięci")));
+            if (id(temperature_lock)) status = "BLOKADA: TEMPERATURA";
+            it.print(8, 37, id(font_small), id(temperature_lock) || id(preset_status) == 4 ? red : muted, status);
+            const int sel = std::clamp(id(preset_index), 0, count);
+            const int first = std::clamp(sel - 1, 0, std::max(0, count - 3));
+            const int last = std::min(count + 1, first + 4);
+            for (int i = first; i < last; ++i) {
+              const int y = 62 + (i - first) * 37;
+              const bool selected = i == sel;
+              it.filled_rectangle(8, y, 296, 34, selected ? selected_panel : panel);
+              if (selected) it.filled_rectangle(8, y, 4, 34, teal);
+              const std::string name = i == 0 ? "Odśwież z HA" : fit(c.programs[i - 1].name, 278);
+              it.print(17, y + 4, id(font_menu), selected ? teal : white, name.c_str());
+            }
+            if (valid && count == 0)
+              it.print(160, 127, id(font_menu), muted, TextAlign::TOP_CENTER, "Brak programów");
+            if (count >= 4) {
+              const int thumb = std::max(12, 145 * 4 / (count + 1));
+              it.filled_rectangle(309, 62, 3, 145, panel);
+              it.filled_rectangle(309, 62 + first * (145 - thumb) / (count - 3), 3, thumb, teal);
+            }
+          }
+        } else if (id(preset_screen) == 2) {
+          const int index = id(preset_index) - 1;
+          if (!valid || index < 0 || index >= count) {
+            it.print(160, 92, id(font_menu), red, TextAlign::TOP_CENTER, "Brak programu");
+          } else {
+            const auto &p = c.programs[index];
+            const bool more = c.mask & 0x38;
+            const int page = more ? std::clamp(id(preset_detail_page), 0, 1) : 0;
+            it.print(8, 37, id(font_small), id(temperature_lock) ? red : muted,
+                     id(temperature_lock) ? "BLOKADA" :
+                     (id(preset_status) == 2 ? "Z HA" : "Z pamięci"));
+            if (more)
+              it.printf(312, 37, id(font_small), muted, TextAlign::TOP_RIGHT,
+                        "Obróć: %d/2", page + 1);
+            const auto name = fit(p.name, 302);
+            it.print(160, 62, id(font_menu), white, TextAlign::TOP_CENTER, name.c_str());
+            const char *labels[kFields] = {"Prędkość", "Czas cyklu", "Zmiana kier.",
+                                           "Czas testu", "Amplituda", "Okres"};
+            const char *units[kFields] = {"RPM", "min", "min", "s", "%", "s"};
+            for (int r = 0; r < 3; ++r) {
+              const int field = page * 3 + r;
+              const int y = 92 + r * 37;
+              it.filled_rectangle(8, y, 304, 34, panel);
+              it.print(16, y + 4, id(font_menu), white, labels[field]);
+              if (c.mask & (1u << field))
+                it.printf(304, y + 4, id(font_menu), teal, TextAlign::TOP_RIGHT,
+                          "%u %s", (unsigned) p.values[field], units[field]);
+              else
+                it.print(304, y + 4, id(font_menu), muted, TextAlign::TOP_RIGHT, "--");
+            }
+          }
+        } else {
+          it.print(160, 72, id(font_large), id(preset_loaded_ok) ? teal : red,
+                   TextAlign::TOP_CENTER, id(preset_loaded_ok) ? "Wczytano" : "Odmowa");
+          it.print(160, 131, id(font_menu), white, TextAlign::TOP_CENTER,
+                   id(preset_loaded_ok) ? "Silnik nie ruszył" : "Sprawdź blokadę");
+          it.print(160, 165, id(font_small), muted, TextAlign::TOP_CENTER,
+                   id(preset_loaded_ok) ? "Wróć i wybierz Start" : "Ustawienia bez zmian");
+        }
+        it.filled_rectangle(8, 215, 304, 1, panel);
+        if (id(preset_screen) == 3)
+          it.print(8, 219, id(font_small), teal, "Klik: do menu");
+        else if (id(preset_screen) == 2)
+          it.print(8, 219, id(font_small), teal, "Klik: wczytaj");
+        else
+          it.print(8, 219, id(font_small), muted, "Obróć / klik: OK");
+        it.print(312, 219, id(font_small), muted, TextAlign::TOP_RIGHT, "KEY0: wróć");
+        return;
+      }
+
+      const int row = std::clamp(id(ui_row), 0, 10);
+      const int menu_index = (row + 1) % 11; // Programs (10) appears first.
+
+      if (id(temperature_lock)) {
+        it.filled_rectangle(8, 35, 304, 24, red);
+        it.print(14, 37, id(font_small), bg, "BLOKADA: TEMPERATURA");
+      } else if (id(cycle_active)) {
+        it.print(8, 37, id(font_small), id(soft_stopping) ? amber : teal,
+                 id(soft_stopping) ? "Hamowanie" :
+                 (id(auto_reverse_enabled) ? "Biżuteria w toku" : "Test ręczny"));
+      } else if (id(ui_edit)) {
+        it.print(8, 37, id(font_small), muted, "Edycja ustawienia");
+      } else {
+        it.print(8, 37, id(font_small), id(cycle_completed) ? teal : muted,
+                 id(cycle_completed) ? "Program ukończony" : "Gotowa do pracy");
+        it.printf(312, 37, id(font_small), muted, TextAlign::TOP_RIGHT, "%d/11", menu_index + 1);
+      }
+
+      if (id(cycle_active)) {
+        const uint32_t elapsed = millis() - id(cycle_start_ms);
+        const uint32_t total = id(cycle_duration_ms);
+        const uint32_t left = elapsed >= total ? 0 : (total - elapsed + 999) / 1000;
+        const float progress = total ? std::min(1.0f, (float)elapsed / total) : 0.0f;
+
+        // Remaining time and percent in the largest available area.
+        if (!id(temperature_lock))
+          it.printf(312, 37, id(font_small), teal, TextAlign::TOP_RIGHT, "%.0f%%", progress * 100.0f);
+        it.printf(160, 62, id(font_large), white, TextAlign::TOP_CENTER,
+                  "%02u:%02u:%02u",
+                  (unsigned)(left / 3600), (unsigned)(left / 60 % 60), (unsigned)(left % 60));
+        it.filled_rectangle(8, 111, 304, 12, panel);
+        const int progress_width = (int)(304 * progress);
+        if (progress_width > 0) it.filled_rectangle(8, 111, progress_width, 12, teal);
+
+        // These are motor RPM, not measured jar RPM (Hall sensor not connected).
+        it.filled_rectangle(8, 130, 148, 57, panel);
+        it.filled_rectangle(164, 130, 148, 57, panel);
+        it.print(16, 134, id(font_small), muted, "Zadana");
+        it.printf(16, 156, id(font_menu), white, "%.0f RPM", id(motor_speed).state);
+        it.print(172, 134, id(font_small), muted, "Wyliczona");
+        it.printf(172, 156, id(font_menu), blue, "%.1f RPM", id(current_rpm));
+
+        it.print(8, 192, id(font_small), white,
+                 id(current_rpm) <= 0 ? "Kierunek: pauza" :
+                 (id(motor_direction).state ? "Kierunek: prawo" : "Kierunek: lewo"));
+        it.print(312, 192, id(font_small), muted, TextAlign::TOP_RIGHT,
+                 id(motor_speed_modulation).state ? "MOD: TAK" : "MOD: NIE");
+
+        it.filled_rectangle(8, 215, 304, 1, panel);
+        it.print(8, 219, id(font_small), muted, "Obróć: RPM");
+        it.print(312, 218, id(font_small), red, TextAlign::TOP_RIGHT, "KEY0: STOP");
+        return;
+      }
+
+      if (id(ui_edit)) {
+        const char *names[] = {"Start", "Prędkość", "Czas cyklu", "Zmiana kierunku",
+          "Modulacja", "Amplituda", "Okres", "Czas testu", "Test w prawo", "Test w lewo"};
+        const char *unit[] = {"", "RPM", "min", "min", "", "%", "s", "s", "", ""};
+        const int edit_row = std::clamp(row, 0, 9);
+        it.print(160, 66, id(font_menu), white, TextAlign::TOP_CENTER, names[edit_row]);
+        it.filled_rectangle(8, 97, 304, 67, panel);
+        it.printf(160, 106, id(font_large), teal, TextAlign::TOP_CENTER,
+                  "%.0f %s", id(ui_draft), unit[edit_row]);
+        it.print(160, 177, id(font_menu), muted, TextAlign::TOP_CENTER, "Obróć: zmień");
+        it.filled_rectangle(8, 215, 304, 1, panel);
+        it.print(8, 219, id(font_small), teal, "Klik: zapisz");
+        it.print(312, 219, id(font_small), muted, TextAlign::TOP_RIGHT, "KEY0: anuluj");
+        return;
+      }
+
+      // Four entries. Display order starts with the new catalog, then the original menu.
+      const char *names[] = {"Start biżuteria", "Prędkość", "Czas cyklu", "Zmiana kier.",
+        "Modulacja", "Amplituda", "Okres", "Czas testu", "Test w prawo", "Test w lewo", "Programy HA"};
+      char val[11][24] = {};
+      snprintf(val[1], 24, "%.0f RPM", id(motor_speed).state);
+      snprintf(val[2], 24, "%.0f min", id(jewelry_cycle_duration).state);
+      snprintf(val[3], 24, "%.0f min", id(jewelry_reverse_interval).state);
+      snprintf(val[4], 24, "%s", id(motor_speed_modulation).state ? "TAK" : "NIE");
+      snprintf(val[5], 24, "%.0f%%", id(modulation_amplitude).state);
+      snprintf(val[6], 24, "%.0f s", id(modulation_period).state);
+      snprintf(val[7], 24, "%.0f s", id(motor_duration).state);
+
+      const int first = std::clamp(menu_index - 1, 0, 7);
+      for (int j = first; j < first + 4; ++j) {
+        const int i = (j + 10) % 11;
+        const int y = 62 + (j - first) * 37;
+        const bool selected = i == row;
+        it.filled_rectangle(8, y, 296, 34, selected ? selected_panel : panel);
+        if (selected) it.filled_rectangle(8, y, 4, 34, teal);
+        it.print(17, y + 4, id(font_menu), selected ? teal : white, names[i]);
+        if (val[i][0])
+          it.print(295, y + 4, id(font_menu), selected ? white : muted, TextAlign::TOP_RIGHT, val[i]);
+      }
+
+      // Narrow scroll indicator, with a marker that follows the visible window.
+      it.filled_rectangle(309, 62, 3, 145, panel);
+      it.filled_rectangle(309, 62 + first * 93 / 7, 3, 52, teal);
+
+      it.filled_rectangle(8, 215, 304, 1, panel);
+      it.print(8, 219, id(font_small), muted, "Obróć / klik: OK");
+      it.print(312, 219, id(font_small), muted, TextAlign::TOP_RIGHT, "KEY0: wróć");

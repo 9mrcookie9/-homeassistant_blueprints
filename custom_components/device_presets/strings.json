@@ -70,6 +70,21 @@
           "name": "Preset name"
         }
       }
+    },
+    "list": {
+      "name": "List presets",
+      "description": "Return a page of saved settings without controlling the device.",
+      "fields": {
+        "group": {
+          "name": "Preset group name or entry ID"
+        },
+        "offset": {
+          "name": "Start index"
+        },
+        "limit": {
+          "name": "Maximum presets"
+        }
+      }
     }
   }
 }

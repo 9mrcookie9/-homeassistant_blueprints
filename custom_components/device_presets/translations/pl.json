@@ -70,6 +70,21 @@
           "name": "Nazwa programu"
         }
       }
+    },
+    "list": {
+      "name": "Pobierz programy",
+      "description": "Zwróć stronę zapisanych ustawień bez sterowania urządzeniem.",
+      "fields": {
+        "group": {
+          "name": "Nazwa lub ID grupy programów"
+        },
+        "offset": {
+          "name": "Indeks początkowy"
+        },
+        "limit": {
+          "name": "Maksymalna liczba programów"
+        }
+      }
     }
   }
 }

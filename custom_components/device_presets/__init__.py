@@ -10,7 +10,7 @@ import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
 from homeassistant.exceptions import ConfigEntryError, HomeAssistantError
 from homeassistant.helpers.typing import ConfigType
 
@@ -21,6 +21,11 @@ from .presets import PresetError
 _LOGGER = logging.getLogger(__name__)
 
 BASE_FIELDS = {vol.Required("group"): str, vol.Required("name"): str}
+LIST_SCHEMA = vol.Schema({
+    vol.Required("group"): str,
+    vol.Optional("limit", default=50): vol.All(vol.Coerce(int), vol.Range(min=1, max=100)),
+    vol.Optional("offset", default=0): vol.All(vol.Coerce(int), vol.Range(min=0)),
+})
 SCHEMAS = {
     "save": vol.Schema({**BASE_FIELDS, vol.Optional("overwrite", default=False): bool}),
     "apply": vol.Schema(BASE_FIELDS),
@@ -64,18 +69,34 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     ])
     websocket_api.async_register_command(hass, ws_list)
 
-    async def handle(call: ServiceCall) -> None:
+    async def ensure_admin(call: ServiceCall) -> None:
         """Allow administrators and trusted HA system automations only."""
         if call.context.user_id:
             user = await hass.auth.async_get_user(call.context.user_id)
             if user is None or not user.is_admin:
                 raise HomeAssistantError("Device Presets requires administrator access.")
+
+    async def handle(call: ServiceCall) -> None:
+        await ensure_admin(call)
         try:
             group = _get_group(hass, call.data["group"])
             await group.operate(call.service, call.data, call.context)
         except PresetError as exc:
             raise HomeAssistantError(str(exc)) from exc
 
+    async def handle_list(call: ServiceCall) -> ServiceResponse:
+        """Read a paginated, isolated snapshot; never control a device."""
+        await ensure_admin(call)
+        try:
+            group = _get_group(hass, call.data["group"])
+            return await group.catalog(call.data["offset"], call.data["limit"])
+        except PresetError as exc:
+            raise HomeAssistantError(str(exc)) from exc
+
+    hass.services.async_register(
+        DOMAIN, "list", handle_list, schema=LIST_SCHEMA,
+        supports_response=SupportsResponse.ONLY,
+    )
     for service, schema in SCHEMAS.items():
         hass.services.async_register(DOMAIN, service, handle, schema=schema)
     return True
