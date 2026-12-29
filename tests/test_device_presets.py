@@ -222,6 +222,27 @@ class ManagerTests(unittest.IsolatedAsyncioTestCase):
         await restored.async_load()
         self.assertEqual(restored.presets,self.group.presets)
 
+    async def test_catalog_pagination_read_only_and_snapshot_isolation(self):
+        for name in ("Zeta", "alfa", "Beta"):
+            await self.op("save", name)
+        self.hass.states[GUARD].state = "on"
+        page = await self.group.catalog(1, 1)
+        self.assertEqual(page["total"], 3)
+        self.assertEqual(page["offset"], 1)
+        self.assertEqual(page["entities"], list(E))
+        self.assertEqual(page["guard"], GUARD)
+        self.assertEqual(page["presets"][0]["name"], "Beta")
+        page["presets"][0]["values"][E[0]] = 2
+        self.assertEqual(self.group.presets["Beta"][E[0]], 180)
+        self.assertEqual(self.hass.services.calls, [])
+        self.assertEqual((await self.group.catalog(100, 1))["presets"], [])
+        for offset, limit in ((-1, 1), (0, 0), (0, 101)):
+            with self.assertRaises(pure.PresetError):
+                await self.group.catalog(offset, limit)
+        self.group.loaded = False
+        with self.assertRaises(pure.PresetError):
+            await self.group.catalog()
+
     async def test_unloaded_group_rejected(self):
         self.group.loaded=False
         with self.assertRaises(pure.PresetError):
