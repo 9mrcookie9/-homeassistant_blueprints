@@ -83,6 +83,20 @@ class PresetGroup:
             ],
         }
 
+    async def catalog(self, offset: int = 0, limit: int = 50) -> dict[str, Any]:
+        """Get a consistent, bounded read-only page even while a device is busy."""
+        if not isinstance(offset, int) or not isinstance(limit, int) or offset < 0 or not 1 <= limit <= 100:
+            raise PresetError("Invalid catalog page.")
+        async with self.lock:
+            if not self.loaded:
+                raise PresetError("Preset group is not available.")
+            snapshot = self.summary()
+            presets = snapshot["presets"]
+            snapshot["total"] = len(presets)
+            snapshot["offset"] = offset
+            snapshot["presets"] = presets[offset:offset + limit]
+            return snapshot
+
     async def operate(
         self, operation: str, data: Mapping[str, Any], context: Context,
     ) -> None:
