@@ -7,7 +7,7 @@ Existing blueprints remain at their original repository paths and can still be
 imported by URL. Device Presets is installed as a **HACS integration**, not a
 Supervisor add-on. HACS manages one integration per repository.
 
-## Device Presets (v0.1.0)
+## Device Presets (v0.2.0)
 
 Create groups of writable `number` and `input_number` entities. Save the current
 values as a named program, load a program, rename it, overwrite it, or delete it.
@@ -33,7 +33,7 @@ button.
 5. Register the bundled Lovelace resource once:
    **Settings → Dashboards → Resources → Add resource** (enable advanced mode
    in your profile if Resources is hidden).
-   - URL: `/device_presets/device-presets-card.js?v=0.1.0`
+   - URL: `/device_presets/device-presets-card.js?v=0.2.0`
    - Type: **JavaScript module**
 6. Add a **Device Presets** card or use a manual card with the YAML below.
 
@@ -81,8 +81,52 @@ Use [the Polish Mushroom dashboard](examples/rock-tumbler-dashboard-pl.yaml)
 as a complete dashboard in the raw configuration editor. This assumes the
 previous ESPHome firmware with soft stop, cycle progress, and the entities
 above. Alternatively, add the preset card alone to an existing dashboard.
-No ESPHome change is required for presets. The program itself is still run
-locally by ESPHome; load a preset, review the settings, then press Start.
+No ESPHome change is required when loading presets from the HA dashboard.
+The program itself is still run locally by ESPHome; load a preset, review the
+settings, then press Start.
+
+### ESPHome: programs on the landscape TFT (v0.2.0)
+
+The optional firmware [rock-tumbler-d32-presets.yaml](examples/esphome/rock-tumbler-d32-presets.yaml)
+and its required sibling header [rock_tumbler_presets.h](examples/esphome/rock_tumbler_presets.h)
+extend the existing LOLIN D32 + 240×320 ST7789 large landscape interface.
+Copy **both files** into the ESPHome configuration directory. Keep your existing
+`secrets.yaml` entries (`wifi_ssid`, `wifi_password`, `rock_tumbler_api_key`,
+`rock_tumbler_fallback_password`) and use only one configuration for the
+`rock-tumbler` device at a time; back up the old YAML first.
+
+1. Update Device Presets to 0.2.0 in HACS and restart Home Assistant. Existing
+   groups, storage, and the dashboard card are unchanged.
+2. Confirm that the group is named `Polerka jubilerska` (or set `preset_group`
+   in the new YAML). Confirm actual entity IDs in the substitutions at the top
+   of YAML. Required settings: motor speed, cycle minutes and reverse minutes.
+   Optional additional settings: manual test duration, modulation amplitude,
+   modulation period. The current integration stores numeric values only; the
+   modulation on/off switch is not part of a preset.
+3. In HA, go to ESPHome integration → the tumbler device/configure and enable
+   **Allow the device to perform Home Assistant actions**. The device uses the
+   existing encrypted native API; no access token or MQTT broker is required.
+4. Compile/install the firmware with ESPHome 2025.10+ (2026.12 recommended).
+   Test first without motor power and confirm that loading changes only settings.
+5. On TFT: **Programy HA** → select a program → review values (turn the encoder
+   to see page 2 if optional fields exist) → click to load. After the confirmation,
+   return to the menu and press **Start biżuteria** separately. A refresh occurs
+   when entering the catalog, and **Odśwież z HA** requests a new one.
+
+The local firmware caches the first 16 alphabetically sorted programs from HA
+(including their numeric values), displays a clear cached/limited-list indicator,
+and persists the catalog through ESP32 flash preferences. ESPHome normally
+flushes changed preferences periodically; wait at least a minute after first
+sync before testing a power cycle. If HA is temporarily unreachable, the last
+valid cached list is usable, but may be stale; review values before starting.
+HA itself retains an unlimited collection and supports paging through the list
+action. Explicit incompatible responses invalidate the cache; a catalog with a
+missing required setting, unknown entity, out-of-range value, or a busy guard
+other than the tumbler's own `program_active` (or no guard) is rejected. Local
+loading is blocked if the motor is active, stopping, enabled or temperature
+locked. It makes normal ESPHome numeric calls (which synchronize to HA), not
+a remote Start call. Presets can be managed only in HA for this firmware.
+Do not consider the cached list or software interlocks safety-rated.
 
 To create programs, adjust the settings in the tumbler card, enter a name in
 the preset card and select **Zapisz aktualne ustawienia**. To modify existing
@@ -124,6 +168,23 @@ data:
   name: Program standardowy
 ```
 
+The read-only action `device_presets.list` returns the catalog for a single
+group. It requires response data and accepts `offset` (zero-based) and
+`limit` (1–100, default 50). It can be called while a device is busy and
+never sets any entities. The response includes `id`, `name`, `entities`,
+`guard`, `total`, `offset`, and `presets` (each with `name` and `values`).
+It uses the same administrator/trusted-system authorization as the other
+native HA actions.
+
+```yaml
+action: device_presets.list
+data:
+  group: Polerka jubilerska
+  offset: 0
+  limit: 16
+response_variable: catalog
+```
+
 Preset names are case-insensitively unique per group. Saving an existing name
 requires explicit overwrite. All values are checked against the configured
 entity list, availability, finite numeric values, and advertised min/max/step
@@ -150,6 +211,8 @@ python -m unittest discover -s tests -v
 python -m compileall -q custom_components
 node --check custom_components/device_presets/frontend/device-presets-card.js
 node --test tests/test_card.cjs
+g++ -std=c++17 -Wall -Wextra -Werror tests/test_rock_tumbler_presets.cpp -o /tmp/test-presets
+/tmp/test-presets
 ```
 
 Unit tests use a small in-memory HA adapter for persistence and action calls.
